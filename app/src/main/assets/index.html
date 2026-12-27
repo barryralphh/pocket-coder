@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;font:16px sans-serif;background:#14232b;color:#e8f1f2}
+header,footer{display:flex;gap:6px;padding:8px}select{flex:1;min-width:0}
+button,select,textarea{font:inherit;background:#22404d;color:inherit;border:0;border-radius:6px;padding:10px}
+#log{flex:1;overflow:auto;padding:10px}#log div{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:12px}
+.me{background:#22404d;padding:10px;border-radius:8px}.note{opacity:.65}textarea{flex:1}
+iframe{position:fixed;inset:56px 0 0;width:100%;height:calc(100% - 56px);border:0;background:#fff}
+</style>
+<header><select id="proj"></select><button id="add">New</button><button id="files">Files</button><button id="view">Preview</button><button id="cfg">Key</button></header>
+<div id="log"></div>
+<footer><textarea id="text" rows="2" placeholder="Ask for code"></textarea><button id="send">Send</button></footer>
+<script>
+const $=id=>document.getElementById(id);
+let db=JSON.parse(localStorage.db||'null')||{cur:'My project',p:{'My project':{files:{},msgs:[]}}};
+const save=()=>localStorage.db=JSON.stringify(db), P=()=>db.p[db.cur];
+function line(t,c){const d=document.createElement('div');d.textContent=t;d.className=c||'';$('log').append(d);$('log').scrollTop=1e9}
+function draw(){$('proj').replaceChildren(...Object.keys(db.p).map(n=>new Option(n,n,false,n===db.cur)));$('log').replaceChildren();
+for(const m of P().msgs){if(typeof m.content==='string')line(m.content,'me');else for(const b of m.content){if(b.type==='text')line(b.text);if(b.type==='tool_use')line(b.name+' '+(b.input.path||''),'note')}}}
+$('proj').onchange=e=>{if(busy)return draw();db.cur=e.target.value;save();draw()};
+$('add').onclick=()=>{const n=prompt('Project name');if(busy||!n)return;db.p[n]=db.p[n]||{files:{},msgs:[]};db.cur=n;save();draw()};
+$('cfg').onclick=()=>{const k=prompt('API key from your Console account');if(k)localStorage.key=k.trim();const m=prompt('Model',localStorage.model||'claude-sonnet-5-6');if(m)localStorage.model=m.trim()};
+$('files').onclick=()=>{const names=Object.keys(P().files);const n=prompt('Files:\n'+(names.join('\n')||'none yet')+'\n\nType a name to show it');if(n&&n in P().files)line(n+'\n\n'+P().files[n])};
+$('view').onclick=()=>{const o=document.querySelector('iframe');if(o)return o.remove();const h=P().files['index.html'];if(!h)return line('No index.html in this project yet.','note');const f=document.createElement('iframe');f.sandbox='allow-scripts';f.srcdoc=h;document.body.append(f)};
+const S={type:'string'}, tool=(name,description,keys)=>({name,description,input_schema:{type:'object',properties:Object.fromEntries(keys.map(k=>[k,S])),required:keys}});
+const tools=[tool('list_files','List project files',[]),tool('read_file','Read a file',['path']),tool('write_file','Create or replace a whole file',['path','content'])];
+function run(n,i){const f=P().files;if(n==='list_files')return Object.keys(f).join('\n')||'empty';if(n==='read_file')return f[i.path]??'not found';if(typeof i.content!=='string')return 'missing content';f[i.path]=i.content;return 'saved'}
+let busy=false;
+$('send').onclick=async()=>{const t=$('text').value.trim();if(!t||busy)return;if(!localStorage.key)return line('Tap Key and paste your API key first.','note');
+busy=true;$('send').textContent='...';const msgs=P().msgs,start=msgs.length;msgs.push({role:'user',content:t});line(t,'me');$('text').value='';
+try{for(let step=0;step<20;step++){
+const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':localStorage.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},body:JSON.stringify({model:localStorage.model||'claude-sonnet-5-6',max_tokens:16000,system:'You are a coding agent in a phone app. Use the tools to read and write project files. Code cannot be executed. The preview shows index.html only, so keep CSS and JS inside it.',tools,messages:msgs})});
+const j=await r.json();if(!r.ok)throw Error(j.error?.message||r.status);
+msgs.push({role:'assistant',content:j.content});const results=[];
+for(const b of j.content){if(b.type==='text')line(b.text);if(b.type==='tool_use'){line(b.name+' '+(b.input.path||''),'note');results.push({type:'tool_result',tool_use_id:b.id,content:j.stop_reason==='max_tokens'?'cut off, not run':run(b.name,b.input)})}}
+if(!results.length)break;msgs.push({role:'user',content:results});}
+if(msgs.at(-1).role==='user')msgs.push({role:'assistant',content:[{type:'text',text:'Stopped after 20 steps.'}]});save()}
+catch(e){msgs.length=start;$('text').value=t;line('Error: '+e.message,'note')}
+busy=false;$('send').textContent='Send'};
+draw();
+</script>
